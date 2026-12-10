@@ -9,10 +9,15 @@ eval/dataset/ 안의 (오디오, 정답MIDI) 쌍마다:
 지표 (mir_eval.transcription):
   F_on    — onset(±50ms) + pitch 일치   (offset 무시; 멜로디 핵심 지표)
   F_full  — onset + offset + pitch 일치  (더 엄격)
+  F_raw   — 후처리 전 Basic Pitch 원출력의 F_on (손실이 모델인지 후처리인지 가르는 기준)
+
+옵션:
+    --min-f-on 0.69   mean F_on 하한. 미달이거나 실패한 파일이 있으면 종료 코드 1
 
 실행:
     venv\\Scripts\\python.exe eval\\evaluate.py
 """
+import argparse
 import os
 import sys
 import glob
@@ -32,7 +37,7 @@ except Exception:
 # 저장소 루트를 path에 추가해 core 모듈 임포트
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from core.audio_to_midi import convert_audio_to_midi  # noqa: E402
+from core.audio_to_midi import convert_audio_to_midi, _ensure_wav, _run_basic_pitch  # noqa: E402
 
 EVAL_DIR = os.path.dirname(os.path.abspath(__file__))
 DATASET_DIR = os.path.join(EVAL_DIR, "dataset")
@@ -76,6 +81,21 @@ def _prf(ref_int, ref_pitch, est_int, est_pitch, offset_ratio):
     return float(p), float(r), float(f)
 
 
+def _raw_f_on(audio_path: str, ref_int, ref_pitch) -> float:
+    """후처리를 거치지 않은 Basic Pitch 원출력의 F_on을 계산한다."""
+    wav_path = _ensure_wav(audio_path)
+    try:
+        notes, _, _ = _run_basic_pitch(wav_path)
+    finally:
+        if wav_path != audio_path:
+            os.unlink(wav_path)
+    if not notes:
+        return 0.0
+    est_int = np.array([[n["start"], n["start"] + n["duration"]] for n in notes], dtype=float)
+    est_pitch = np.array([pretty_midi.note_number_to_hz(n["midi_note"]) for n in notes], dtype=float)
+    return _prf(ref_int, ref_pitch, est_int, est_pitch, offset_ratio=None)[2]
+
+
 def evaluate_pair(audio_path: str, gt_path: str) -> dict:
     """오디오 1개를 파이프라인에 태우고 정답과 비교한다."""
     name = os.path.splitext(os.path.basename(gt_path))[0].replace(".gt", "")
@@ -94,6 +114,7 @@ def evaluate_pair(audio_path: str, gt_path: str) -> dict:
         "bpm": round(float(bpm), 1),
         "p_on": on[0], "r_on": on[1], "f_on": on[2],
         "f_full": full[2],
+        "f_raw": _raw_f_on(audio_path, ref_int, ref_pitch),
     }
 
 
@@ -115,6 +136,11 @@ def find_pairs():
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="전사 정확도 평가")
+    parser.add_argument("--min-f-on", type=float, default=None,
+                        help="mean F_on 하한. 미달이거나 실패한 파일이 있으면 종료 코드 1")
+    args = parser.parse_args()
+
     pairs = find_pairs()
     if not pairs:
         print("dataset/ 에 (*.wav, *.gt.mid) 쌍이 없습니다. 먼저 gen_synthetic.py 실행.")
@@ -135,18 +161,19 @@ def main() -> None:
 
     # ── 콘솔 표 ──────────────────────────────────────────
     print("=" * 72)
-    print(f"{'melody':<18}{'ref':>5}{'est':>5}{'P_on':>8}{'R_on':>8}{'F_on':>8}{'F_full':>8}")
+    print(f"{'melody':<18}{'ref':>5}{'est':>5}{'P_on':>8}{'R_on':>8}{'F_on':>8}{'F_full':>8}{'F_raw':>8}")
     print("-" * 72)
     for r in ok:
         print(f"{r['name']:<18}{r['n_ref']:>5}{r['n_est']:>5}"
-              f"{r['p_on']:>8.3f}{r['r_on']:>8.3f}{r['f_on']:>8.3f}{r['f_full']:>8.3f}")
+              f"{r['p_on']:>8.3f}{r['r_on']:>8.3f}{r['f_on']:>8.3f}{r['f_full']:>8.3f}{r['f_raw']:>8.3f}")
     print("-" * 72)
     if ok:
         mean_f_on = float(np.mean([r["f_on"] for r in ok]))
         mean_f_full = float(np.mean([r["f_full"] for r in ok]))
-        print(f"{'MEAN':<18}{'':>5}{'':>5}{'':>8}{'':>8}{mean_f_on:>8.3f}{mean_f_full:>8.3f}")
+        mean_f_raw = float(np.mean([r["f_raw"] for r in ok]))
+        print(f"{'MEAN':<18}{'':>5}{'':>5}{'':>8}{'':>8}{mean_f_on:>8.3f}{mean_f_full:>8.3f}{mean_f_raw:>8.3f}")
     else:
-        mean_f_on = mean_f_full = 0.0
+        mean_f_on = mean_f_full = mean_f_raw = 0.0
     print("=" * 72)
 
     # ── 결과 저장 ────────────────────────────────────────
@@ -157,6 +184,7 @@ def main() -> None:
         "onset_tolerance": ONSET_TOL,
         "mean_f_on": mean_f_on,
         "mean_f_full": mean_f_full,
+        "mean_f_raw": mean_f_raw,
         "rows": rows,
     }
     out = os.path.join(RESULTS_DIR, f"{stamp}.json")
@@ -165,6 +193,10 @@ def main() -> None:
     with open(os.path.join(RESULTS_DIR, "latest.json"), "w", encoding="utf-8") as f:
         json.dump(summary, f, ensure_ascii=False, indent=2)
     print(f"\n결과 저장: eval/results/{stamp}.json (mean F_on={mean_f_on:.3f})")
+
+    if args.min_f_on is not None and (mean_f_on < args.min_f_on or len(ok) < len(rows)):
+        print(f"✗ 하한 미달 또는 파일 실패: mean F_on={mean_f_on:.3f} (하한 {args.min_f_on}), 실패 {len(rows) - len(ok)}개")
+        sys.exit(1)
 
 
 if __name__ == "__main__":

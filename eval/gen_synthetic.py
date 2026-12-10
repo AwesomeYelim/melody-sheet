@@ -39,15 +39,27 @@ SCALE = [60, 62, 64, 65, 67, 69, 71, 72]                       # C장조 음계
 TWINKLE = [60, 60, 67, 67, 69, 69, 67,                          # 반짝반짝 작은별
            65, 65, 64, 64, 62, 62, 60]
 ARPEGGIO = [60, 64, 67, 72, 67, 64, 60]                        # 도미솔도 상하행
+CHROMATIC = [60, 62, 64, 66, 67, 69, 70, 72,                    # 임시표(F# A# G# D#) 포함
+             71, 68, 67, 63, 62, 60]
+WIDE_RANGE = [55, 60, 64, 67, 72, 76, 79,                       # G3~G5 두 옥타브 + C3
+              76, 72, 67, 64, 60, 55, 48]
+REST = None                                                     # 쉼표 (무음 구간)
+DETUNE = 0.45                                                   # 반음의 45% 높게 부른 경우 (정답은 원래 음)
 
 MELODIES = {
     "c_major_scale": [(p, DEFAULT_DUR) for p in SCALE],
     "twinkle":       [(p, 0.4) for p in TWINKLE],
     "arpeggio":      [(p, 0.45) for p in ARPEGGIO],
+    "chromatic":     [(p, DEFAULT_DUR) for p in CHROMATIC],
+    "wide_range":    [(p, DEFAULT_DUR) for p in WIDE_RANGE],
+    "fast_16th":     [(p, 0.125) for p in SCALE + SCALE],       # 120BPM 16분음표
+    "with_rests":    [(60, 0.5), (REST, 0.5), (62, 0.5), (64, 0.5),
+                      (REST, 1.0), (65, 0.5), (67, 1.0), (REST, 0.5), (72, 0.5)],
+    "detuned":       [(p + DETUNE, DEFAULT_DUR) for p in SCALE + SCALE[::-1]],
 }
 
 
-def _tone(midi: int, dur: float) -> np.ndarray:
+def _tone(midi: float, dur: float) -> np.ndarray:
     """단일 음표 사인파 + 페이드(클릭 제거)를 생성한다."""
     freq = 440.0 * (2 ** ((midi - 69) / 12.0))
     n = int(SAMPLE_RATE * dur)
@@ -68,7 +80,7 @@ def generate(name: str, notes: list) -> None:
 
     Args:
         name: 파일 베이스 이름
-        notes: [(midi, dur_sec), ...]
+        notes: [(midi, dur_sec), ...] — midi가 None이면 쉼표
     """
     os.makedirs(DATASET_DIR, exist_ok=True)
     gap_samples = int(SAMPLE_RATE * GAP)
@@ -80,11 +92,15 @@ def generate(name: str, notes: list) -> None:
 
     t = 0.0
     for midi, dur in notes:
+        if midi is None:
+            audio_parts.append(np.zeros(int(SAMPLE_RATE * dur)))
+            t += dur
+            continue
         sounded = dur - GAP
         audio_parts.append(_tone(midi, sounded))
         audio_parts.append(silence)
         inst.notes.append(
-            pretty_midi.Note(velocity=100, pitch=midi, start=t, end=t + sounded)
+            pretty_midi.Note(velocity=100, pitch=int(round(midi)), start=t, end=t + sounded)
         )
         t += dur
 
@@ -101,7 +117,7 @@ def generate(name: str, notes: list) -> None:
         wf.setframerate(SAMPLE_RATE)
         wf.writeframes(audio_i16.tobytes())
 
-    print(f"  ✓ {name}: {len(notes)}음 → {os.path.basename(wav_path)} + {os.path.basename(gt_path)}")
+    print(f"  ✓ {name}: {len(inst.notes)}음 → {os.path.basename(wav_path)} + {os.path.basename(gt_path)}")
 
 
 def main() -> None:
