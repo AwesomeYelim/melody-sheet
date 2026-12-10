@@ -41,6 +41,8 @@ def _normalize_key_name(key_str: str) -> str:
       - "am", "c#m"             → "Am", "C#m"   (소문자 입력)
     """
     s = key_str.strip()
+    if not s:
+        raise ValueError("변조할 키를 지정해 주세요.")
 
     # music21 형식: "A minor" / "C# major" 등
     lower = s.lower()

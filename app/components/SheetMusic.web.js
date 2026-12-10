@@ -155,8 +155,9 @@ function finalizeMeasureObj(notes, usedUnits) {
     }
   }
   const noteStr = result.map((n) => {
-    if (n.pitch === "rest") return `B4/${n._vd}r`;
-    return `${toEasyPitch(n.pitch)}/${n._vd}`;
+    // EasyScore 문법: 쉼표는 "B4/w/r", 점음표는 "C4/q." ("wr", "qd"는 파서가 거부)
+    if (n.pitch === "rest") return `B4/${n._vd}/r`;
+    return `${toEasyPitch(n.pitch)}/${n._vd.replace("d", ".")}`;
   }).join(", ");
   // Track which tickable indices are real notes (not padding rests)
   const tickableMap = result.map((n, i) => (n._originalIdx >= 0 ? i : -1)).filter((i) => i >= 0);

@@ -19,7 +19,10 @@ _KS_MAJOR = np.array([6.35,2.23,3.48,2.33,4.38,4.09,2.52,5.19,2.39,3.66,2.29,2.8
 _KS_MINOR = np.array([6.33,2.68,3.52,5.38,2.60,3.53,2.54,4.75,3.98,2.69,3.34,3.17])
 
 _NOTE_NAMES  = ['C','C#','D','Eb','E','F','F#','G','Ab','A','Bb','B']
-_DUR_BEATS   = {'whole':4,'half':2,'quarter':1,'eighth':0.5,'16th':0.25,'32nd':0.125}
+_DUR_BEATS   = {'whole':4,'half':2,'quarter':1,'eighth':0.5,'16th':0.25,'32nd':0.125,
+                'dotted whole':6,'dotted half':3,'dotted quarter':1.5,'dotted eighth':0.75}
+# forced_key 이명동음 → _NOTE_NAMES 표기
+_ENHARMONIC  = {'Db':'C#','D#':'Eb','Gb':'F#','G#':'Ab','A#':'Bb'}
 
 # 장조 7개 다이아토닉 코드: (3도 오프셋, 5도 오프셋, 이름 접미사, 안정도 가중치)
 _MAJOR_SCALE = [0,2,4,5,7,9,11]   # W W H W W W H
@@ -85,8 +88,8 @@ def _build_diatonic(root: int, scale: str):
     chords = []
     for i, (deg, w) in enumerate(zip(degrees, weights)):
         r = (root + deg) % 12
-        # 3도: 장조는 [4,3,3,4,4,3,3], 단조는 [3,3,4,3,4,4,3]
-        third_offsets = ([4,3,3,4,4,3,3] if scale == 'major' else [3,3,4,3,4,4,3])
+        # 3도: 장조는 [4,3,3,4,4,3,3], 단조는 [3,3,4,3,4,4,4]
+        third_offsets = ([4,3,3,4,4,3,3] if scale == 'major' else [3,3,4,3,4,4,4])
         t3 = (r + third_offsets[i]) % 12
         t5 = (r + 7) % 12
         suffix = 'm' if third_offsets[i] == 3 else ''
@@ -152,7 +155,7 @@ def _detect_chords_diatonic(audio, sr, notes: list, beats_per_measure: int = 4,
         # "Am" → root=A, scale=minor / "G" → root=G, scale=major
         is_minor = forced_key.endswith('m') and len(forced_key) > 1
         root_name = forced_key[:-1] if is_minor else forced_key
-        root_name = root_name.replace('b', 'b')  # 그대로 유지
+        root_name = _ENHARMONIC.get(root_name, root_name)
         root_idx = _NOTE_NAMES.index(root_name) if root_name in _NOTE_NAMES else 0
         scale = 'minor' if is_minor else 'major'
     else:

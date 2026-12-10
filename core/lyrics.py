@@ -2,12 +2,17 @@
 WhisperX 기반 가사 추출 + 음표 타임스탬프 매핑 (음절 단위)
 """
 import os
-import torch
-import whisperx
 import numpy as np
 import librosa
 import pretty_midi
 from core.audio_to_midi import _ensure_wav
+
+try:
+    import torch
+    import whisperx
+    _HAS_WHISPERX = True
+except ImportError:
+    _HAS_WHISPERX = False
 
 _model = None
 _align_model = None
@@ -43,7 +48,12 @@ def transcribe_lyrics(audio_path: str) -> list:
     오디오에서 가사를 음절 단위로 추출.
     WhisperX 강제정렬로 단어 단위 정밀 타임스탬프 → 한국어 글자 분할.
     반환: [{"char": "하", "start": 0.0, "end": 0.25}, ...]
+    whisperx 미설치 시 빈 리스트 반환 (악보·코드 기능은 계속 동작).
     """
+    if not _HAS_WHISPERX:
+        print("[Lyrics] whisperx 미설치, 가사 추출 생략")
+        return []
+
     wav_path = _ensure_wav(audio_path)
     is_temp = wav_path != audio_path
     device = "cuda" if torch.cuda.is_available() else "cpu"

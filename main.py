@@ -125,7 +125,10 @@ async def transpose(
         shutil.copyfileobj(file.file, f)
 
     # 2. 변조
-    result = transpose_midi(upload_path, target_key)
+    try:
+        result = transpose_midi(upload_path, target_key)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
     # 3. 업로드 파일 보존 (정확도 검사용)
 
@@ -145,8 +148,9 @@ async def transpose(
 def download_file(filename: str):
     """변환된 MIDI 파일을 다운로드합니다."""
     file_path = os.path.join("output", filename)
-    if not os.path.exists(file_path):
-        return {"error": "파일을 찾을 수 없습니다."}
+    # 경로 구분자·드라이브가 섞인 이름은 output/ 밖을 가리키므로 거부
+    if os.path.basename(filename) != filename or not os.path.isfile(file_path):
+        raise HTTPException(status_code=404, detail="파일을 찾을 수 없습니다.")
     return FileResponse(file_path, media_type="audio/midi", filename=filename)
 
 

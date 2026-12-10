@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from "react";
 import {
   View, Text, TouchableOpacity, ActivityIndicator,
-  StyleSheet, Alert, ScrollView, TextInput, Platform,
+  StyleSheet, ScrollView, TextInput, Platform,
 } from "react-native";
 import * as DocumentPicker from "expo-document-picker";
 import { Audio } from "expo-av";
@@ -201,7 +201,7 @@ export default function AudioToSheetScreen() {
         });
       }
     } catch (error) {
-      Alert.alert("오류", error.message || "파일 선택 중 오류가 발생했습니다.");
+      setErrorMsg(error.message || "파일 선택 중 오류가 발생했습니다.");
     }
   }
 
@@ -210,7 +210,7 @@ export default function AudioToSheetScreen() {
     try {
       const { granted } = await Audio.requestPermissionsAsync();
       if (!granted) {
-        Alert.alert("권한 필요", "마이크 접근 권한이 필요합니다.");
+        setErrorMsg("마이크 접근 권한이 필요합니다.");
         return;
       }
 
@@ -236,7 +236,7 @@ export default function AudioToSheetScreen() {
 
       await startPitchDetection();
     } catch (error) {
-      Alert.alert("오류", error.message || "녹음을 시작할 수 없습니다.");
+      setErrorMsg(error.message || "녹음을 시작할 수 없습니다.");
     }
   }
 
@@ -265,7 +265,7 @@ export default function AudioToSheetScreen() {
         await sendToApi({ uri, name, type: "audio/m4a" });
       }
     } catch (error) {
-      Alert.alert("오류", error.message || "녹음 중지 중 오류가 발생했습니다.");
+      setErrorMsg(error.message || "녹음 중지 중 오류가 발생했습니다.");
     } finally {
       recordingRef.current = null;
     }
@@ -298,6 +298,9 @@ export default function AudioToSheetScreen() {
       }
 
       const data = await res.json();
+      if (!(data.notes || []).some((n) => n.pitch !== "rest")) {
+        throw new Error("음을 감지하지 못했습니다. 조금 더 크게, 길게 불러 주세요.");
+      }
       setNotes(data.notes);
       setChords(data.chords || []);
       setLyrics(data.lyrics || []);

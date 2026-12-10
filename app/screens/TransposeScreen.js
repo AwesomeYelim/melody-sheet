@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import {
   View, Text, TouchableOpacity, ActivityIndicator,
-  StyleSheet, Alert, ScrollView,
+  StyleSheet, ScrollView,
 } from "react-native";
 import * as DocumentPicker from "expo-document-picker";
 import axios from "axios";
@@ -18,6 +18,7 @@ export default function TransposeScreen() {
   const [selectedKey, setSelectedKey] = useState("G");
   const [fileName, setFileName] = useState(null);
   const [resultInfo, setResultInfo] = useState(null);
+  const [errorMsg, setErrorMsg] = useState(null);
 
   async function handlePickAndTranspose() {
     try {
@@ -32,9 +33,11 @@ export default function TransposeScreen() {
       setLoading(true);
       setNotes([]);
       setResultInfo(null);
+      setErrorMsg(null);
 
+      // 웹: File 객체 그대로 전송 / 네이티브: {uri, name, type}
       const formData = new FormData();
-      formData.append("file", {
+      formData.append("file", file.file || {
         uri: file.uri,
         name: file.name,
         type: file.mimeType || "audio/midi",
@@ -52,7 +55,10 @@ export default function TransposeScreen() {
         semitones: response.data.semitones,
       });
     } catch (error) {
-      Alert.alert("오류", error.message || "변조 중 오류가 발생했습니다.");
+      const detail = error.response?.data?.detail;
+      setErrorMsg(
+        (typeof detail === "string" && detail) || error.message || "변조 중 오류가 발생했습니다."
+      );
     } finally {
       setLoading(false);
     }
@@ -95,6 +101,12 @@ export default function TransposeScreen() {
       {fileName && (
         <View style={styles.fileTag}>
           <Text style={styles.fileTagText}>{fileName}</Text>
+        </View>
+      )}
+
+      {errorMsg && (
+        <View style={styles.errorCard}>
+          <Text style={styles.errorText}>{errorMsg}</Text>
         </View>
       )}
 
@@ -234,6 +246,20 @@ const styles = StyleSheet.create({
   },
 
   // 로딩
+  // 에러
+  errorCard: {
+    backgroundColor: COLORS.dangerBg,
+    borderRadius: RADIUS.md,
+    padding: SPACING.lg,
+    marginTop: SPACING.lg,
+    borderLeftWidth: 3,
+    borderLeftColor: COLORS.danger,
+  },
+  errorText: {
+    ...TYPO.body,
+    color: COLORS.danger,
+  },
+
   loadingBox: {
     marginTop: SPACING.xxxl,
     alignItems: "center",

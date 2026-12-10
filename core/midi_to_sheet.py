@@ -93,6 +93,10 @@ def midi_to_note_list(midi_path: str) -> list:
     """
     score = music21.converter.parse(midi_path)
 
+    # 음표가 없는 MIDI(무음 입력)는 조성 분석이 예외를 던지므로 빈 리스트 반환
+    if not score.flat.notes:
+        return []
+
     # 조성 감지 → 플랫 키(조표에 b 포함)이면 # 대신 b 표기 사용
     key_sig = score.analyze("key")
     use_flats = False
