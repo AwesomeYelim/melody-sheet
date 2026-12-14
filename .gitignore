@@ -31,3 +31,7 @@ app/.expo/
 
 # 로컬 스크립트
 dev.sh
+
+# 평가용으로 내려받은 음원 (fetch_vocadito.py, fetch_youtube.py 로 다시 받음)
+eval/dataset_real/
+eval/dataset_wild/

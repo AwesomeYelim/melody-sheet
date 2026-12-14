@@ -2,6 +2,7 @@ from fastapi import FastAPI, UploadFile, File, Form, Request, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+import json
 import os
 import shutil
 import time
@@ -14,6 +15,16 @@ from core.lyrics import transcribe_lyrics, align_lyrics_to_notes
 
 UPLOAD_DIR = "uploads"
 os.makedirs(UPLOAD_DIR, exist_ok=True)
+USAGE_LOG = os.path.join(UPLOAD_DIR, "history.jsonl")  # 변환 사용 기록 (eval/run_daily.py 가 읽어 채점)
+
+
+def _log_usage(record: dict) -> None:
+    """변환 1건의 기록을 한 줄 덧붙인다. 기록 실패가 응답을 막지 않게 한다."""
+    try:
+        with open(USAGE_LOG, "a", encoding="utf-8") as f:
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except OSError as e:
+        print(f"[API] 사용 기록 실패: {e}")
 
 app = FastAPI()
 
@@ -93,6 +104,16 @@ async def audio_to_sheet(file: UploadFile = File(...), key: str = Form(None)):
             print(f"[AMT] 가사 매핑: {sum(1 for l in lyrics if l)}개 음표에 가사 할당")
     except Exception as e:
         print(f"[AMT] 가사 추출 실패: {e}")
+
+    _log_usage({
+        "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "upload": safe_name,
+        "midi_file": os.path.basename(midi_path),
+        "detected_key": detected_key,
+        "bpm": round(estimated_bpm, 1),
+        "n_notes": sum(1 for n in notes if n["pitch"] != "rest"),
+        "n_lyrics": sum(1 for l in lyrics if l),
+    })
 
     return {
         "notes": notes,
