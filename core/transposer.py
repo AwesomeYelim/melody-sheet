@@ -1,5 +1,6 @@
 import logging
 import os
+from typing import Optional
 import music21
 import pretty_midi
 from core.midi_to_sheet import _resolve_duration, _to_flat_name
@@ -84,6 +85,15 @@ def _music21_key_to_name(key_obj) -> str:
     return tonic
 
 
+def _embedded_key_name(pm: pretty_midi.PrettyMIDI) -> Optional[str]:
+    """MIDI에 기록된 조표를 KEY_SEMITONES 키 이름으로 반환합니다. 없거나 모르는 키면 None."""
+    if not pm.key_signature_changes:
+        return None
+    name = pretty_midi.key_number_to_key_name(pm.key_signature_changes[0].key_number)
+    name = _normalize_key_name(name)
+    return name if name in KEY_SEMITONES else None
+
+
 def transpose_midi(midi_path: str, target_key: str) -> dict:
     """
     MIDI 파일을 원하는 키로 변조합니다.
@@ -133,9 +143,10 @@ def transpose_midi(midi_path: str, target_key: str) -> dict:
             "빈 MIDI 파일은 변조할 수 없습니다."
         )
 
-    # 원본 키 감지 (music21 Key 객체 → 정규화된 이름)
-    original_key_obj = score.analyze("key")
-    original_key_name = _music21_key_to_name(original_key_obj)
+    # 원본 키: MIDI에 기록된 조표 우선 (변환 때 감지한 키와 일치), 없으면 분석
+    original_key_name = _embedded_key_name(pm)
+    if original_key_name is None:
+        original_key_name = _music21_key_to_name(score.analyze("key"))
 
     # 이동할 반음 수 계산
     if original_key_name not in KEY_SEMITONES:

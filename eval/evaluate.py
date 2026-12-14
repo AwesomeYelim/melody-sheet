@@ -13,6 +13,7 @@ eval/dataset/ 안의 (오디오, 정답MIDI) 쌍마다:
 
 옵션:
     --min-f-on 0.69   mean F_on 하한. 미달이거나 실패한 파일이 있으면 종료 코드 1
+    --dataset DIR     평가할 폴더 (기본 eval/dataset). 실제 보컬은 fetch_vocadito.py 로 받은 eval/dataset_real
 
 실행:
     venv\\Scripts\\python.exe eval\\evaluate.py
@@ -101,8 +102,9 @@ def evaluate_pair(audio_path: str, gt_path: str) -> dict:
     name = os.path.splitext(os.path.basename(gt_path))[0].replace(".gt", "")
     ref_int, ref_pitch = load_midi_notes(gt_path)
 
-    midi_path, _offset, bpm = convert_audio_to_midi(audio_path)
+    midi_path, offset, bpm = convert_audio_to_midi(audio_path)
     est_int, est_pitch = load_midi_notes(midi_path)
+    est_int = est_int + offset  # 파이프라인이 앞 무음을 잘라 0초부터 쓰므로 원래 시각으로 되돌림
 
     on = _prf(ref_int, ref_pitch, est_int, est_pitch, offset_ratio=None)
     full = _prf(ref_int, ref_pitch, est_int, est_pitch, offset_ratio=0.2)
@@ -118,10 +120,10 @@ def evaluate_pair(audio_path: str, gt_path: str) -> dict:
     }
 
 
-def find_pairs():
-    """dataset/ 에서 (오디오, GT MIDI) 쌍을 찾는다."""
+def find_pairs(dataset_dir: str = DATASET_DIR):
+    """dataset_dir 에서 (오디오, GT MIDI) 쌍을 찾는다."""
     pairs = []
-    for gt in sorted(glob.glob(os.path.join(DATASET_DIR, "*.gt.mid"))):
+    for gt in sorted(glob.glob(os.path.join(dataset_dir, "*.gt.mid"))):
         base = gt[:-len(".gt.mid")]
         audio = None
         for ext in (".wav", ".m4a", ".mp3"):
@@ -139,9 +141,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="전사 정확도 평가")
     parser.add_argument("--min-f-on", type=float, default=None,
                         help="mean F_on 하한. 미달이거나 실패한 파일이 있으면 종료 코드 1")
+    parser.add_argument("--dataset", default=DATASET_DIR, help="평가할 폴더 (기본 eval/dataset)")
     args = parser.parse_args()
 
-    pairs = find_pairs()
+    pairs = find_pairs(args.dataset)
     if not pairs:
         print("dataset/ 에 (*.wav, *.gt.mid) 쌍이 없습니다. 먼저 gen_synthetic.py 실행.")
         sys.exit(1)
@@ -181,6 +184,7 @@ def main() -> None:
     stamp = time.strftime("%Y%m%d_%H%M%S")
     summary = {
         "timestamp": stamp,
+        "dataset": os.path.basename(os.path.normpath(args.dataset)),
         "onset_tolerance": ONSET_TOL,
         "mean_f_on": mean_f_on,
         "mean_f_full": mean_f_full,

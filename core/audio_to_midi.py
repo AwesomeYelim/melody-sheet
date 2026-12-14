@@ -22,6 +22,11 @@ MIN_NOTE_DURATION = 0.12   # 최소 음표 길이 (초) — BPM 미지정 시 �
 MERGE_GAP         = 0.08   # 동일음 병합 간격 (초)
 WHISPER_GAP_PYIN_THRESHOLD = 0.3   # Whisper 갭 보정 시 pYIN 유효 판정 임계값
 RMS_THRESHOLD_PERCENTILE   = 10    # RMS 저음량 필터 하위 퍼센타일
+KEY_WINDOW_SEC    = 16.0   # 조성 보정 구간 길이 (초) — 곡 중간에 음정이 옮겨 가도 구간마다 따로 판정
+KEY_WINDOW_MIN_NOTES = 8   # 구간 음표가 이보다 적으면 앞 구간에 합침
+KEY_SNAP_MIN_SCORE = 0.3   # 조성 보정 적용 하한 (음계 안 음의 길이 비율)
+BPM_MIN           = 60.0   # 템포 추정 하한 (미만이면 2배로 접음)
+BPM_MAX           = 180.0  # 템포 추정 상한 (초과면 절반으로 접음)
 
 # ── 조성 템플릿 ──────────────────────────────────────────
 MAJOR_TEMPLATE = [1, 0, 1, 0, 1, 1, 0, 1, 0, 1, 0, 1]
@@ -71,6 +76,24 @@ def duration_to_grid(duration_sec, bpm):
     return steps * grid
 
 
+def _fold_bpm(bpm: float) -> float:
+    """BPM을 2배·절반으로 접어 BPM_MIN~BPM_MAX 범위로 맞춘다."""
+    while bpm < BPM_MIN:
+        bpm *= 2
+    while bpm > BPM_MAX:
+        bpm /= 2
+    return bpm
+
+
+def _tempo_from_onsets(notes: list) -> float:
+    """음표 onset 간격의 중앙값으로 BPM 추정 (beat_track 실패 시 폴백). 추정 불가면 0."""
+    starts = sorted(n["start"] for n in notes)
+    iois = [b - a for a, b in zip(starts, starts[1:]) if b - a > 0.05]
+    if not iois:
+        return 0.0
+    return 60.0 / float(np.median(iois))
+
+
 # ── Basic Pitch 피치 추출 ──────────────────────────────
 PYIN_HOP     = 512      # ~23ms at 22050Hz (fill_gaps_with_whisper에서 사용)
 
@@ -107,7 +130,7 @@ def _run_basic_pitch(wav_path: str) -> tuple:
 def _remove_octave_duplicates(notes):
     """
     모노포닉 멜로디에서 발생하는 배음(옥타브 위/아래) 제거.
-    1. 메인 옥타브 범위 밖 제거
+    1. 메인 옥타브 범위 밖이면서 다른 음표와 시간이 겹치는 음 제거 (겹치지 않는 도약음은 보존)
     2. 동시에 울리는 음표 중 메인 옥타브에 가까운 것만 남김
     """
     if len(notes) < 2:
@@ -117,8 +140,16 @@ def _remove_octave_duplicates(notes):
     all_midi = [n["midi_note"] for n in notes]
     median_midi = float(np.median(all_midi))
 
-    # 1차: 범위 밖 제거
-    filtered = [n for n in notes if abs(n["midi_note"] - median_midi) <= 11]
+    def _overlaps_any(n: dict) -> bool:
+        n_end = n["start"] + n["duration"]
+        return any(
+            o is not n and min(n_end, o["start"] + o["duration"]) - max(n["start"], o["start"]) > 0
+            for o in notes
+        )
+
+    # 1차: 범위 밖 + 다른 음과 겹침 → 배음으로 보고 제거 (모노포닉 전제)
+    filtered = [n for n in notes
+                if abs(n["midi_note"] - median_midi) <= 11 or not _overlaps_any(n)]
 
     # 2차: 시간이 겹치는 음표 중 메인 옥타브에서 먼 것 제거
     result = []
@@ -255,6 +286,32 @@ def _snap_to_key(notes, key_root, key_mode):
     return notes, changed
 
 
+def _snap_to_key_by_window(notes: list, window: float = KEY_WINDOW_SEC) -> int:
+    """구간마다 조성을 따로 감지해 보정한다 (녹음 길이가 달라도 같은 구간은 같은 결과). 조정한 음표 수 반환."""
+    groups: list = []
+    last_idx = -1
+    for n in sorted(notes, key=lambda x: x["start"]):
+        idx = int(n["start"] // window)
+        if idx != last_idx:
+            groups.append([])
+            last_idx = idx
+        groups[-1].append(n)
+
+    merged: list = []
+    for g in groups:
+        if merged and len(g) < KEY_WINDOW_MIN_NOTES:
+            merged[-1].extend(g)
+        else:
+            merged.append(g)
+
+    changed = 0
+    for g in merged:
+        root, mode, score = _detect_key(g)
+        if score >= KEY_SNAP_MIN_SCORE:
+            changed += _snap_to_key(g, root, mode)[1]
+    return changed
+
+
 # ── 메인 변환 함수 ─────────────────────────────────────────
 def convert_audio_to_midi(audio_path: str) -> tuple:
     """
@@ -333,9 +390,9 @@ def convert_audio_to_midi(audio_path: str) -> tuple:
     key_name = NOTE_NAMES[key_root]
     print(f"[AMT] 감지된 조성: {key_name} {key_mode} (점수: {key_score:.3f})")
 
-    if key_score >= 0.3:
-        raw_notes, n_changed = _snap_to_key(raw_notes, key_root, key_mode)
-        print(f"[AMT] 조성 보정: {n_changed}개 음표 조정")
+    # 보정은 구간별 조성으로 (곡 전체 조성은 조표·로그용)
+    n_changed = _snap_to_key_by_window(raw_notes)
+    print(f"[AMT] 조성 보정: {n_changed}개 음표 조정")
 
     # ── 7. 조성 보정 후 재병합 ──────────────────────────────
     before = len(raw_notes)
@@ -346,14 +403,19 @@ def convert_audio_to_midi(audio_path: str) -> tuple:
     # ── 8. 템포 추정 + 양자화 ───────────────────────────────
     tempo_arr, _ = librosa.beat.beat_track(y=audio_for_tempo, sr=sr_tempo)
     bpm = float(np.atleast_1d(tempo_arr)[0])
-    bpm = max(60.0, min(180.0, bpm))
+    if bpm <= 0:
+        # 순음·무반주처럼 박이 안 잡히는 입력 → 음표 간격으로 추정
+        bpm = _tempo_from_onsets(raw_notes)
+        print(f"[AMT] beat_track 실패, onset 간격으로 템포 추정: {bpm:.1f}")
+    bpm = _fold_bpm(bpm) if bpm > 0 else BPM_MIN
     print(f"[AMT] 템포: {bpm:.1f} BPM")
 
     grid_16th = (60.0 / bpm) / 4
     notes = []
     for n in raw_notes:
         q_start = quantize(n["start"], grid_16th)
-        q_dur = duration_to_grid(n["duration"], bpm)
+        # 길이가 아니라 끝점을 그리드에 맞춤 (시작·길이를 따로 반올림하면 끝이 어긋남)
+        q_dur = max(grid_16th, quantize(n["start"] + n["duration"], grid_16th) - q_start)
         notes.append({
             "midi_note": n["midi_note"],
             "start":     q_start,
@@ -377,26 +439,19 @@ def convert_audio_to_midi(audio_path: str) -> tuple:
             for n in notes:
                 n["start"] = max(0, n["start"] - start_offset)
 
-    # ── 10. 음역대 정제 (IQR 이상치 제거 + 옥타브 보정) ──────
+    # ── 10. 음역대 정제 (IQR 이상치 제거) ────────────────────
     if len(notes) >= 4:
         all_midi = np.array([n["midi_note"] for n in notes])
         q1, median_midi, q3 = np.percentile(all_midi, [25, 50, 75])
         iqr = q3 - q1
         # 허용 범위: Q1 - 1.5*IQR ~ Q3 + 1.5*IQR (최소 ±7반음 보장)
-        half_range = max(7, iqr * 1.5)
-        low_bound = median_midi - half_range
-        high_bound = median_midi + half_range
+        low_bound = min(q1 - 1.5 * iqr, median_midi - 7)
+        high_bound = max(q3 + 1.5 * iqr, median_midi + 7)
 
         before = len(notes)
         corrected = []
         for n in notes:
             midi = n["midi_note"]
-            # 옥타브 보정 시도
-            while midi - median_midi > 11:
-                midi -= 12
-            while median_midi - midi > 11:
-                midi += 12
-            n["midi_note"] = midi
             # IQR 범위 내만 유지
             if low_bound <= midi <= high_bound:
                 corrected.append(n)
