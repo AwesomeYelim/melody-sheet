@@ -220,9 +220,10 @@ async function fetchFontDataUrls() {
   return rules;
 }
 
-async function downloadAsPng(containerEl, filename) {
+// 악보 SVG 를 PNG 로 그려 { dataUrl, blob } 을 돌려준다. 실패하면 null.
+async function renderSheetPng(containerEl) {
   const svgEl = containerEl && containerEl.querySelector("svg");
-  if (!svgEl) return;
+  if (!svgEl) return null;
 
   const clone = svgEl.cloneNode(true);
   const bbox = svgEl.getBoundingClientRect();
@@ -250,7 +251,7 @@ async function downloadAsPng(containerEl, filename) {
   canvas.height = h * scale;
   const ctx = canvas.getContext("2d");
 
-  await new Promise((resolve) => {
+  return new Promise((resolve) => {
     const img = new Image();
     img.onload = () => {
       ctx.fillStyle = "#fff";
@@ -258,13 +259,10 @@ async function downloadAsPng(containerEl, filename) {
       ctx.scale(scale, scale);
       ctx.drawImage(img, 0, 0);
       URL.revokeObjectURL(url);
-      const a = document.createElement("a");
-      a.href = canvas.toDataURL("image/png");
-      a.download = filename;
-      a.click();
-      resolve();
+      const dataUrl = canvas.toDataURL("image/png");
+      canvas.toBlob((pngBlob) => resolve({ dataUrl, blob: pngBlob }), "image/png");
     };
-    img.onerror = () => { URL.revokeObjectURL(url); resolve(); };
+    img.onerror = () => { URL.revokeObjectURL(url); resolve(null); };
     img.src = url;
   });
 }
@@ -291,6 +289,7 @@ export default function SheetMusic({ notes, chords = [], lyrics = [], title = ""
   const prevHighlightRef = useRef(-1);
 
   const [showSheet, setShowSheet] = useState(true);
+  const [pngPreview, setPngPreview] = useState(null);
 
   // API가 music21의 notesAndRests를 반환하므로 rest 제거
   // (buildMeasures가 자체적으로 패딩 rest를 생성함)
@@ -515,6 +514,30 @@ export default function SheetMusic({ notes, chords = [], lyrics = [], title = ""
     setIsPlaying(false);
   }
 
+  // 터치 기기는 a.download 가 막히는 경우가 많아 미리보기를 띄우고, 그 외에는 바로 내려받는다.
+  async function handleSaveImage() {
+    const png = await renderSheetPng(containerRef.current);
+    if (!png) {
+      setError("이미지를 만들지 못했어요");
+      return;
+    }
+    if (navigator.maxTouchPoints > 0) {
+      setPngPreview(png);
+      return;
+    }
+    const a = document.createElement("a");
+    a.href = png.dataUrl;
+    a.download = `${filename}.png`;
+    a.click();
+  }
+
+  function handleShareImage() {
+    const file = new File([pngPreview.blob], `${filename}.png`, { type: "image/png" });
+    navigator.share({ files: [file] }).catch((e) => {
+      console.warn("[SheetMusic] 공유 취소/실패:", e);
+    });
+  }
+
   function handleDownloadMidi() {
     if (!midiFile) return;
     const a = document.createElement("a");
@@ -554,10 +577,10 @@ export default function SheetMusic({ notes, chords = [], lyrics = [], title = ""
 
           <TouchableOpacity
             style={[styles.actionBtn, styles.downloadPngBtn]}
-            onPress={() => downloadAsPng(containerRef.current, `${filename}.png`)}
+            onPress={handleSaveImage}
             disabled={!ready || !showSheet}
           >
-            <Text style={styles.actionBtnText}>PNG</Text>
+            <Text style={styles.actionBtnText}>이미지 저장</Text>
           </TouchableOpacity>
 
           {midiFile && (
@@ -577,6 +600,30 @@ export default function SheetMusic({ notes, chords = [], lyrics = [], title = ""
       {/* 악보 영역 */}
       {showSheet && (
         <div ref={containerRef} style={{ overflowX: "auto" }} />
+      )}
+
+      {/* 이미지 미리보기 (터치 기기) */}
+      {pngPreview && (
+        <div style={previewStyles.overlay}>
+          <img src={pngPreview.dataUrl} alt="악보 이미지" style={previewStyles.image} />
+          <Text style={styles.previewHint}>이미지를 길게 눌러 저장할 수 있어요</Text>
+          <View style={styles.actionRow}>
+            {navigator.share && pngPreview.blob && (
+              <TouchableOpacity
+                style={[styles.actionBtn, styles.downloadPngBtn]}
+                onPress={handleShareImage}
+              >
+                <Text style={styles.actionBtnText}>저장·공유</Text>
+              </TouchableOpacity>
+            )}
+            <TouchableOpacity
+              style={[styles.actionBtn, styles.stopBtn]}
+              onPress={() => setPngPreview(null)}
+            >
+              <Text style={styles.actionBtnText}>닫기</Text>
+            </TouchableOpacity>
+          </View>
+        </div>
       )}
 
     </View>
@@ -659,4 +706,29 @@ const styles = StyleSheet.create({
     textAlign: "center",
     marginBottom: SPACING.sm,
   },
+  previewHint: {
+    ...TYPO.caption,
+    color: COLORS.textInverse,
+    marginVertical: SPACING.md,
+  },
 });
+
+// 미리보기 오버레이는 DOM 요소라 StyleSheet 대신 일반 객체로 둔다.
+const previewStyles = {
+  overlay: {
+    position: "fixed",
+    inset: 0,
+    zIndex: 1000,
+    backgroundColor: "rgba(0,0,0,0.85)",
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "center",
+    justifyContent: "center",
+    padding: 16,
+  },
+  image: {
+    maxWidth: "100%",
+    maxHeight: "70%",
+    backgroundColor: "#fff",
+  },
+};

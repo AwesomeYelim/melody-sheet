@@ -14,6 +14,8 @@ const NOTE_NAMES = ["C","C#","D","D#","E","F","F#","G","G#","A","A#","B"];
 const MIN_MIDI = 48; // C3
 const MAX_MIDI = 84; // C6
 const PITCH_RANGE = MAX_MIDI - MIN_MIDI;
+// 조 옮기기 대상 키 (장조 12개)
+const TRANSPOSE_KEYS = ["C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
 
 function autoCorrelate(buf, sampleRate) {
   let SIZE = buf.length;
@@ -85,6 +87,49 @@ export default function AudioToSheetScreen() {
     "Am", "Em", "Bm", "F#m", "C#m",
     "Dm", "Gm", "Cm",
   ];
+
+  // 조 옮기기 상태 (방금 만든 악보의 MIDI 를 서버에서 다시 받아 변조한다)
+  const [transposeKey, setTransposeKey] = useState("G");
+  const [transposing, setTransposing] = useState(false);
+  const [transposed, setTransposed] = useState(null);
+  const [transposeError, setTransposeError] = useState(null);
+
+  // 새 악보가 나오면 이전 변조 결과를 지운다
+  useEffect(() => {
+    setTransposed(null);
+    setTransposeError(null);
+  }, [midiFile]);
+
+  async function handleTranspose() {
+    setTransposing(true);
+    setTransposed(null);
+    setTransposeError(null);
+    try {
+      const midiRes = await fetch(`${API_URL}/api/download/${midiFile}`);
+      if (!midiRes.ok) throw new Error("악보 파일을 찾지 못했어요. 다시 변환해 주세요.");
+      const formData = new FormData();
+      formData.append("file", await midiRes.blob(), midiFile);
+      formData.append("target_key", transposeKey);
+
+      const res = await fetch(`${API_URL}/api/transpose`, { method: "POST", body: formData });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(typeof err.detail === "string" ? err.detail : `서버 오류 ${res.status}`);
+      }
+      const data = await res.json();
+      setTransposed({
+        notes: data.notes,
+        originalKey: data.original_key,
+        targetKey: data.target_key,
+        semitones: data.semitones,
+        midiFile: data.midi_file || null,
+      });
+    } catch (error) {
+      setTransposeError(error.message || "조 옮기기 중 오류가 발생했습니다.");
+    } finally {
+      setTransposing(false);
+    }
+  }
 
   // 녹음 관련 상태
   const [isRecording, setIsRecording] = useState(false);
@@ -494,6 +539,63 @@ export default function AudioToSheetScreen() {
           />
         </View>
       )}
+
+      {/* 조 옮기기 */}
+      {notes.length > 0 && midiFile && (
+        <View style={styles.resultCard}>
+          <View style={styles.resultHeader}>
+            <Text style={styles.resultTitle}>조 옮기기</Text>
+            {transposed && (
+              <View style={styles.resultBadge}>
+                <Text style={styles.resultBadgeText}>
+                  {transposed.originalKey} {"→"} {transposed.targetKey} ({transposed.semitones > 0 ? "+" : ""}{transposed.semitones} 반음)
+                </Text>
+              </View>
+            )}
+          </View>
+          <View style={styles.keySection}>
+            <Text style={styles.keyLabel}>Key</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+              {TRANSPOSE_KEYS.map((k) => (
+                <TouchableOpacity
+                  key={k}
+                  style={[styles.keyChip, transposeKey === k && styles.keyChipActive]}
+                  onPress={() => setTransposeKey(k)}
+                  activeOpacity={0.7}
+                >
+                  <Text style={[styles.keyChipText, transposeKey === k && styles.keyChipTextActive]}>
+                    {k}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+          </View>
+          <TouchableOpacity
+            style={styles.transposeBtn}
+            onPress={handleTranspose}
+            disabled={transposing}
+            activeOpacity={0.8}
+          >
+            <Text style={styles.transposeBtnText}>
+              {transposing ? "옮기는 중..." : `${transposeKey} 키로 옮기기`}
+            </Text>
+          </TouchableOpacity>
+          {transposeError && (
+            <View style={styles.errorCard}>
+              <Text style={styles.errorText}>{transposeError}</Text>
+            </View>
+          )}
+          {transposed && (
+            <SheetMusic
+              notes={transposed.notes}
+              title={songTitle}
+              filename={`${songTitle || "sheet_music"}_${transposed.targetKey}`}
+              midiFile={transposed.midiFile}
+              bpm={bpm}
+            />
+          )}
+        </View>
+      )}
     </ScrollView>
   );
 }
@@ -800,5 +902,18 @@ const styles = StyleSheet.create({
     ...TYPO.small,
     color: COLORS.primary,
     fontWeight: "600",
+  },
+
+  // 조 옮기기
+  transposeBtn: {
+    backgroundColor: COLORS.secondary,
+    borderRadius: RADIUS.md,
+    paddingVertical: SPACING.md,
+    alignItems: "center",
+    marginBottom: SPACING.lg,
+  },
+  transposeBtnText: {
+    ...TYPO.bodyBold,
+    color: COLORS.textInverse,
   },
 });
